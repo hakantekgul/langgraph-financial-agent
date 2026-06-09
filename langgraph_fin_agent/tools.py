@@ -119,6 +119,8 @@ def get_key_metrics(symbol: str, period: Literal["annual", "quarter"] = "annual"
 def get_market_cap(symbol: str) -> dict:
     """Fetch the current market cap for a given symbol."""
     data = _fmp_request(f"market-capitalization/{symbol}")
+    if "error" in data:
+        return data
     return data[0] if data else {"error": "No market cap data available"}
 
 @tool
