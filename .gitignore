@@ -248,3 +248,4 @@ tmp/
 # Generated documentation
 docs/build/
 docs/_build/
+.arize-tmp-traces/
