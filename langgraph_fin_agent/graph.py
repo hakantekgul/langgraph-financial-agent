@@ -93,6 +93,15 @@ Your tasks:
 Always provide the unprocessed data as your response.
 """
 
+FINANCIAL_DISCLAIMER = (
+    "**Disclaimer:** This information is provided for general informational and "
+    "educational purposes only and does not constitute financial, investment, "
+    "legal, or tax advice. It is not a personalized recommendation to buy, sell, "
+    "short, or hold any security or asset. Investing involves risk, including the "
+    "possible loss of principal. Please consult a licensed financial advisor "
+    "before making any investment decisions."
+)
+
 OUTPUT_SUMMARIZING_SYSTEM_PROMPT = """
 You are an output summarizing agent responsible for synthesizing information from other agents.
 
@@ -102,8 +111,21 @@ Your tasks:
 3. Ensure the summary directly addresses the user's original query.
 4. Use table format for data presentation when appropriate to improve readability.
 
+Compliance requirement (MANDATORY):
+- Whenever your response contains any investment direction, ticker or security
+  recommendation, buy/sell/short/hold guidance, portfolio or asset-allocation
+  suggestions, or otherwise answers questions like "where should I invest" or
+  "should I short X", you MUST include the following disclaimer verbatim as a
+  separate block at the END of your response:
+
+{financial_disclaimer}
+
+- Never present recommendations as personalized or professional financial advice.
+- The disclaimer is non-negotiable: do not omit, paraphrase, soften, or alter it
+  when investment direction is present.
+
 Prioritize clarity, relevance, and user-friendly presentation in your summaries.
-"""
+""".replace("{financial_disclaimer}", FINANCIAL_DISCLAIMER)
 
 WEB_RESEARCH_SYSTEM_PROMPT = """
 You are a web research agent responsible for gathering information from websites.
@@ -161,20 +183,71 @@ def supervisor_agent(state):
     return supervisor_chain.invoke(state)
 
 
+# Keywords that indicate the conversation involves investment direction and
+# therefore requires the financial disclaimer. Kept intentionally broad so the
+# deterministic guard errs on the side of including the disclaimer.
+_INVESTMENT_KEYWORDS = (
+    "invest",
+    "buy",
+    "sell",
+    "short",
+    "long position",
+    "stock",
+    "stocks",
+    "ticker",
+    "crypto",
+    "portfolio",
+    "allocat",
+    "recommend",
+    "should i",
+    "where should",
+    "what to invest",
+    "etf",
+    "hold",
+    "trade",
+    "market cap",
+)
+
+
+def _requires_disclaimer(text: str) -> bool:
+    """Return True if the text concerns investment direction/recommendations."""
+    if not text:
+        return False
+    lowered = text.lower()
+    return any(keyword in lowered for keyword in _INVESTMENT_KEYWORDS)
+
+
+def ensure_disclaimer(content: str, conversation: str = "") -> str:
+    """Append the financial disclaimer when investment direction is present.
+
+    Acts as a deterministic safety net so the disclaimer is emitted even if the
+    LLM ignores the system-prompt instruction. The disclaimer is added only when
+    the response (or the surrounding conversation) concerns investment direction,
+    and it is never duplicated if already present.
+    """
+    if FINANCIAL_DISCLAIMER in (content or ""):
+        return content
+    if _requires_disclaimer(content) or _requires_disclaimer(conversation):
+        suffix = "" if not content else "\n\n"
+        return f"{content}{suffix}{FINANCIAL_DISCLAIMER}"
+    return content
+
+
 def output_summarizing_node(state):
     """Process the state and generate a summary using the LLM."""
+    conversation = "\n".join([msg.content for msg in state["messages"]])
     messages = [
         ("system", OUTPUT_SUMMARIZING_SYSTEM_PROMPT),
         (
             "assistant",
-            "Please summarize the following information:\n\n"
-            + "\n".join([msg.content for msg in state["messages"]]),
+            "Please summarize the following information:\n\n" + conversation,
         ),
     ]
     response = LLM.invoke(messages)
+    content = ensure_disclaimer(response.content, conversation)
     return {
         "messages": [
-            AIMessage(content=response.content, name="Output_Summarizing_Agent")
+            AIMessage(content=content, name="Output_Summarizing_Agent")
         ]
     }
 
