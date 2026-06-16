@@ -22,3 +22,7 @@ build-backend = "poetry.core.masonry.api"
 
 [tool.poetry.scripts]
 finchat = "langgraph_fin_agent.main:main"
+[dependency-groups]
+dev = [
+    "pytest (>=9.1.0,<10.0.0)"
+]
