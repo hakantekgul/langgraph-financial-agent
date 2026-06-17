@@ -1,6 +1,8 @@
 import os
+import re
 import functools
 import operator
+from datetime import date
 from typing import Annotated, Literal, Sequence, TypedDict
 
 from dotenv import load_dotenv
@@ -48,6 +50,8 @@ WEB_RESEARCH_TOOLS = [
 LLM = ChatOpenAI(model="gpt-4o-mini")
 
 ORCHESTRATOR_SYSTEM_PROMPT = """
+Today's date is {current_date}.
+
 You are a supervisor managing a conversation between the following specialized agents: {members}.
 Given a user request, determine which agent should act next based on their capabilities.
 
@@ -145,6 +149,7 @@ async def agent_node(state, agent, name):
 
 
 def supervisor_agent(state):
+    today = date.today().isoformat()
     prompt = ChatPromptTemplate.from_messages(
         [
             ("system", ORCHESTRATOR_SYSTEM_PROMPT),
@@ -155,16 +160,37 @@ def supervisor_agent(state):
                 " Or should we FINISH? Select one of: {options}",
             ),
         ]
-    ).partial(options=str(OPTIONS), members=", ".join(MEMBERS))
+    ).partial(options=str(OPTIONS), members=", ".join(MEMBERS), current_date=today)
 
     supervisor_chain = prompt | LLM.with_structured_output(RouteResponse)
     return supervisor_chain.invoke(state)
 
 
+def _get_dated_prompt(base_prompt: str) -> str:
+    """Prepend today's date to a system prompt so agents know the current date."""
+    today = date.today().isoformat()
+    return f"Today's date is {today}.\n\n{base_prompt.strip()}"
+
+
+def _flag_year_mismatch(content: str, current_year: int) -> str:
+    """Append a warning when the response references a year that differs from current_year by > 1."""
+    years = {int(y) for y in re.findall(r'\b(20\d{2})\b', content)}
+    stale_years = {y for y in years if current_year - y > 1}
+    if stale_years:
+        formatted = ", ".join(str(y) for y in sorted(stale_years))
+        content += (
+            f"\n\n⚠️ Note: This response references {formatted}, which may reflect outdated "
+            f"information. The current year is {current_year}. Please verify with up-to-date sources."
+        )
+    return content
+
+
 def output_summarizing_node(state):
     """Process the state and generate a summary using the LLM."""
+    today = date.today().isoformat()
+    dated_prompt = f"Today's date is {today}.\n\n{OUTPUT_SUMMARIZING_SYSTEM_PROMPT.strip()}"
     messages = [
-        ("system", OUTPUT_SUMMARIZING_SYSTEM_PROMPT),
+        ("system", dated_prompt),
         (
             "assistant",
             "Please summarize the following information:\n\n"
@@ -172,35 +198,36 @@ def output_summarizing_node(state):
         ),
     ]
     response = LLM.invoke(messages)
+    content = _flag_year_mismatch(response.content, date.today().year)
     return {
         "messages": [
-            AIMessage(content=response.content, name="Output_Summarizing_Agent")
+            AIMessage(content=content, name="Output_Summarizing_Agent")
         ]
     }
 
 
-financial_data_agent = create_react_agent(
-    LLM, tools=FINANCIAL_DATA_TOOLS, state_modifier=FINANCIAL_DATA_SYSTEM_PROMPT
-)
-
-financial_data_node = functools.partial(
-    agent_node,  # Reusable function to convert an agent into a node
-    agent=financial_data_agent,
-    name="Financial_Data_Agent",
-)
-
-web_research_agent = create_react_agent(
-    LLM, tools=WEB_RESEARCH_TOOLS, state_modifier=WEB_RESEARCH_SYSTEM_PROMPT
-)
-
-web_research_node = functools.partial(
-    agent_node, agent=web_research_agent, name="Web_Research_Agent"
-)
-
-from langgraph.graph import END, START, StateGraph
-
 def build_workflow() -> StateGraph:
     """Construct the state graph for the workflow."""
+    financial_data_agent = create_react_agent(
+        LLM,
+        tools=FINANCIAL_DATA_TOOLS,
+        state_modifier=_get_dated_prompt(FINANCIAL_DATA_SYSTEM_PROMPT),
+    )
+    financial_data_node = functools.partial(
+        agent_node,
+        agent=financial_data_agent,
+        name="Financial_Data_Agent",
+    )
+
+    web_research_agent = create_react_agent(
+        LLM,
+        tools=WEB_RESEARCH_TOOLS,
+        state_modifier=_get_dated_prompt(WEB_RESEARCH_SYSTEM_PROMPT),
+    )
+    web_research_node = functools.partial(
+        agent_node, agent=web_research_agent, name="Web_Research_Agent"
+    )
+
     workflow = StateGraph(AgentState)
 
     workflow.add_node("Supervisor_Agent", supervisor_agent)
