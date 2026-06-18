@@ -12,6 +12,7 @@ from langgraph.prebuilt import create_react_agent
 from langgraph.checkpoint.memory import MemorySaver
 from pydantic import BaseModel
 
+from .routing import escalation_route
 from .tools import (
     get_stock_price,
     get_company_profile,
@@ -79,6 +80,11 @@ Your Role:
 - Use Web_Research_Agent when additional context from websites is needed.
 - Ensure all necessary data is collected before summarizing.
 - Respond with the name of the next agent to act or FINISH when the task is complete.
+
+Routing Rules:
+- If an agent has already responded and reported that it could not retrieve or find the requested information, do NOT route to that same agent again.
+- If Financial_Data_Agent could not retrieve the data, try Web_Research_Agent as an alternative source.
+- If all available data-gathering agents have been tried without success, route to FINISH so the summarizer can provide a graceful response.
 """
 
 FINANCIAL_DATA_SYSTEM_PROMPT = """
@@ -158,7 +164,15 @@ def supervisor_agent(state):
     ).partial(options=str(OPTIONS), members=", ".join(MEMBERS))
 
     supervisor_chain = prompt | LLM.with_structured_output(RouteResponse)
-    return supervisor_chain.invoke(state)
+    result = supervisor_chain.invoke(state)
+
+    # Guard: prevent the LLM from re-routing to an agent that just finished its
+    # turn. When detected, escalate to an untried alternative or FINISH.
+    override = escalation_route(result["next"], state["messages"])
+    if override is not None:
+        return RouteResponse(next=override)
+
+    return result
 
 
 def output_summarizing_node(state):
